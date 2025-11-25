@@ -1,0 +1,22 @@
+{
+  "numeric": [
+    "aircraft_age_years",
+    "route_len_km",
+    "altitude_std",
+    "speed_std",
+    "vertical_rate_max",
+    "engine_temp_max",
+    "fuel_flow_mean",
+    "departure_hour",
+    "turbulence_index",
+    "storm_severity",
+    "icing_risk",
+    "wind_shear"
+  ],
+  "binary": [
+    "is_night"
+  ],
+  "categorical": [
+    "aircraft_type"
+  ]
+}

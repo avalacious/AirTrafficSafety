@@ -1,0 +1,181 @@
+Project: Rare Event Prediction in Air Traffic Safety
+Generated: 2025-11-11
+
+This document provides a file-by-file explanation of the project located at the repository root. Each entry contains the file path, a concise description of purpose, key inputs/outputs, and notable implementation details or usage notes.
+
+---
+
+README.md
+- Purpose: Top-level project README. Provides quickstart steps, repository layout, high-level description of rare-event modeling and dashboard usage.
+- Key contents: virtualenv/install instructions, synthetic data generation and training examples, dashboard run command, layout of src/dashboard/scripts, notes on rare events and calibration.
+- Usage notes: Read first to understand how to run `scripts/train_model.py` and `scripts/run_dashboard.py` and where artifacts are saved.
+
+DATA_PIPELINE_EXPLANATION.md
+- Purpose: Long-form explanation of the pipeline (ingestion, feature engineering, model training, scoring, dashboard). Acts as architecture and operational guide.
+- Key contents: stage-by-stage description (data collection, merge, feature engineering, model training, scoring, dashboard), config notes, rare event strategy (metrics, calibration), pipeline diagram.
+- Usage notes: Helpful for onboarding and for understanding design choices about SMOTE/class weighting and which metrics to prefer.
+
+config.yaml
+- Purpose: Central configuration file for paths, training hyperparameters, thresholds, and real-time settings.
+- Key contents: paths.artifacts_dir, training target/test split/random seed/model defaults (xgb, lr, poisson settings), thresholds.risk_high and risk_medium, realtime settings for OpenSky/METAR API usage and env var names for credentials.
+- Usage notes: CLI invocation can override some config values. Update paths and thresholds here for different environments.
+
+requirements.txt
+- Purpose: Python package dependency pinning for the environment.
+- Key libraries: numpy, pandas, scikit-learn, xgboost, imbalanced-learn, pyyaml, plotly, dash, dash-bootstrap-components, uvicorn, fastapi.
+- Usage: Install with `pip install -r requirements.txt` in a virtualenv.
+
+scripts/train_model.py
+- Purpose: CLI script to generate synthetic data, train a model (XGBoost or Logistic Regression), evaluate, save artifacts and HTML evaluation plots.
+- Key functions/flow:
+  - Loads `AppConfig` from `config.yaml`.
+  - Optionally generates synthetic data via `generate_synthetic_flight_weather` and saves to `artifacts/synthetic/`.
+  - Loads dataset (either supplied CSV or synthetic file), calls `train_model` from `src/air_safety/models/train.py`.
+  - Computes metrics via `air_safety.utils.metrics.classification_metrics` and writes PR/ROC/Calibration curves as HTML into `artifacts/`.
+  - Calls `save_artifacts` to persist model, preprocessor and feature_meta.
+- Inputs: config file, optional CSV path, CLI flags (--generate_synthetic, --model, --use_smote).
+- Outputs: artifacts saved to `artifacts/` (model, preprocessor, feature_meta, and evaluation HTML files).
+
+scripts/run_dashboard.py
+- Purpose: Simple entry script to run the Plotly Dash dashboard; currently calls `create_app()` and `app.run_server()`.
+- Key notes: Accepts `--artifacts_dir` (not fully wired through in code); the dashboard reads `config.yaml` for artifact paths.
+
+scripts/collect_data.py
+- Purpose: CLI helper to fetch external data (OpenSky states and METAR reports) and save them to `artifacts/external/`.
+- Key functions:
+  - `fetch_opensky_states` via `air_safety.data.sources` (handles bbox and optional basic auth via env or CLI args)
+  - optional METAR fetch for a station via `fetch_metar`.
+- Outputs: CSV snapshots of OpenSky and METAR; used for offline or fallback data ingestion.
+
+dashboard/__init__.py
+- Purpose: Empty package initializer for the `dashboard` package. No exported symbols.
+
+dashboard/app.py
+- Purpose: Full Dash web application for real-time-ish visualization of scored flights and KPIs.
+- Key responsibilities:
+  - Loads configuration via `AppConfig.from_yaml("config.yaml")`.
+  - Loads model artifacts with `air_safety.models.score.load_artifacts`.
+  - Fetches live data using `air_safety.data.sources.fetch_opensky_states` (if enabled) and optionally `fetch_metar` for weather enrichment.
+  - Prepares features, applies light jitter for simulated real-time, calls `score_batch` to produce risk probabilities.
+  - Builds visualizations: risk histogram, weather scatter, world geo-map, PR/ROC/Calibration plots, and a top-flights table.
+  - Persists `artifacts/live/latest_scored.csv` and `artifacts/live/top_flights.csv` for caching and dashboard replay.
+- Inputs: live OpenSky/METAR data (or cached/synthetic fallback), model and preprocessor artifacts.
+- Outputs: interactive web dashboard on 127.0.0.1:8050, CSV snapshots in `artifacts/live`.
+- Notes: App contains many robust fallbacks (cached OpenSky, synthetic fallback), and visual layout is theme-dark using `dash_bootstrap_components`.
+
+src/air_safety/__init__.py
+- Purpose: Package initializer for `air_safety`. Minimal content (empty __all__).
+
+src/air_safety/config.py
+- Purpose: Dataclass-based configuration loader mapping YAML to typed dataclasses: PathsConfig, XGBConfig, LRConfig, PoissonConfig, TrainingConfig, ThresholdsConfig, AppConfig.
+- Key functions: `AppConfig.from_yaml(path)` reads YAML and returns typed dataclass.
+- Usage: Used by scripts and the dashboard to centralize settings.
+
+src/air_safety/data/ingest.py
+- Purpose: Basic dataset I/O and merge helper utilities.
+- Key functions:
+  - `load_dataset(csv_path)` reads a CSV into a DataFrame.
+  - `merge_sources(telemetry_df, weather_df, key_columns)` placeholder demonstrating how telemetry and weather might be merged.
+- Notes: Lightweight; intended to be adapted to your real-world schemas.
+
+src/air_safety/data/sources.py
+- Purpose: Functions to fetch live data from OpenSky and METAR, and a helper to save DataFrame to CSV.
+- Key functions:
+  - `fetch_opensky_states(bbox=None, username=None, password=None) -> pd.DataFrame`: Calls OpenSky REST API, parses `states` payload into a DataFrame and normalizes column names (e.g., `vertical_rate` -> `vertrate`). Adds `time` column (UTC).
+  - `fetch_metar(station, hours=2) -> pd.DataFrame`: Calls NOAA Aviation Weather METAR API (simple wrapper).
+  - `save_dataframe(df, out_path)`: persists CSV with directory creation.
+- Notes: These functions assume network access and may raise for HTTP errors. `fetch_opensky_states` includes robust parsing of variable-length state vectors.
+
+src/air_safety/data/synthetic.py
+- Purpose: Synthetic data generator for demonstration/training; generates many flights (~8000 by default) with telemetry aggregates and weather indices and a calibrated binary target `event_flag` (~2% positive rate).
+- Key functions:
+  - `generate_synthetic_flight_weather(config: SyntheticConfig) -> pd.DataFrame` builds realistic numeric distributions for features and computes a logit-based probability, then samples event_flag with binomial.
+  - `save_synthetic_dataset(df, out_dir)` writes `flights_weather.csv` into `artifacts/synthetic/`.
+- Usage: Useful for testing training and the dashboard when real data is absent.
+
+src/air_safety/features/engineer.py
+- Purpose: Feature selection and preprocessing pipeline builder and derived feature functions.
+- Key functions:
+  - `select_feature_columns(df, target)` returns numeric, binary, categorical lists used by preprocessor.
+  - `build_preprocessor(df, target)` constructs a `ColumnTransformer` with `StandardScaler` for numeric, passthrough for binary, and `OneHotEncoder` for categorical features; returns transformer and feature meta dict.
+  - `add_derived_features(df)` creates derived features like `altitude_std_per_km`, `speed_var_x_vert`, and `wx_combined`.
+- Notes: Preprocessor returns `sparse_output=False` for OneHotEncoder and is designed to be pickled for scoring.
+
+src/air_safety/models/train.py
+- Purpose: Training pipeline for models (XGBoost and Logistic Regression) with imbalanced strategies, SMOTE option, calibration, evaluation, and artifact saving.
+- Key functions/flow:
+  - `split_and_prepare`: applies `add_derived_features` and splits with stratification.
+  - `train_model(df, target, model_type, model_params, test_size, random_state, use_smote=False, calibrate=False)`:
+    - Builds preprocessor and transforms train/test.
+    - Creates model: XGBClassifier (with auto scale_pos_weight option) or LogisticRegression (class-weighted).
+    - Optional SMOTE oversampling.
+    - Optional calibration via `CalibratedClassifierCV` (isotonic for xgb, sigmoid for lr).
+    - Returns (model, meta, y_train, y_train_prob, y_test, y_test_prob).
+  - `save_artifacts(model, meta, artifacts_dir, model_file, preproc_file, feature_meta_file)` persists the model, preprocessor pickle, and feature_meta JSON.
+- Outputs: model (XGBoost saved as JSON if supported or pickled), `preprocessor.pkl`, `feature_meta.json`.
+- Notes: Uses `n_jobs=0` in XGBClassifier for deterministic CPU; consider tuning for parallelism.
+
+src/air_safety/models/score.py
+- Purpose: Loading artifacts and scoring new data using the saved preprocessor and model.
+- Key functions:
+  - `_load_model(model_path)`: loads either XGBoost JSON model via `XGBClassifier().load_model()` or pickled model.
+  - `load_artifacts(artifacts_dir, model_file, preproc_file, feature_meta_file)` returns (model, preproc, feature_meta).
+  - `score_batch(df, preproc, model)` applies `add_derived_features`, transforms with preproc and returns model probabilities (handles `predict_proba` or falls back to `decision_function`).
+- Usage: Called by the dashboard to produce the `risk` column for display.
+
+src/air_safety/utils/metrics.py
+- Purpose: Model evaluation metrics and plotting helpers (PR/ROC/Calibration) used by training script and dashboard.
+- Key functions:
+  - `classification_metrics(y_true, y_prob, threshold=0.5)` returns precision, recall, f1, roc_auc, pr_auc, accuracy.
+  - `curves` and plotting helpers `pr_curve_figure`, `roc_curve_figure`, `calibration_figure` that return Plotly figures.
+- Notes: These functions use sklearn metrics and are used to output HTML evaluation plots under `artifacts/`.
+
+artifacts/feature_meta.json
+- Purpose: JSON describing preprocessor feature groups (numeric, binary, categorical). Example content includes lists of expected numeric and categorical feature names.
+- Usage: Useful to map feature importances back to logical names in the dashboard.
+
+artifacts/model_xgb.json
+- Purpose: Serialized XGBoost model file (JSON) that can be loaded by `XGBClassifier().load_model()`.
+- Notes: In this repository snapshot the file exists (may be the trained model produced by `scripts/train_model.py`). If you prefer pickle, the training pipeline can pickle models too.
+
+artifacts/preprocessor.pkl
+- Purpose: Pickled fitted `ColumnTransformer` preprocessor containing scaling and one-hot mappings. Used at scoring time to transform raw features consistently.
+- Notes: It's binary and not human-readable; ensure pickle compatibility across Python versions.
+
+artifacts/pr_curve.html, roc_curve.html, calibration_curve.html
+- Purpose: Visual evaluation artifacts saved by `scripts/train_model.py` for the test set; self-contained HTML plots (Plotly) for quick review.
+
+artifacts/synthetic/flights_weather.csv
+- Purpose: Large CSV generated by the synthetic data generator (many thousands of flights). Contains columns used by training and dashboard (flight_id, aircraft_type, altitude_std, speed_std, turbulence_index, storm_severity, event_flag, etc.).
+- Usage: Default training input if no real CSV supplied.
+
+artifacts/live/latest_scored.csv
+- Purpose: Latest scored snapshot persisted by the dashboard (risk column added). Used for replay or fallback when OpenSky is unavailable.
+- Notes: Contains same feature columns plus `risk` and `event_flag` (if labels present). Useful for debugging and dashboard offline mode.
+
+artifacts/live/top_flights.csv
+- Purpose: Top-N highest-risk flights persisted by the dashboard for fast table loading.
+
+Other files / pyc cache
+- `__pycache__/` directories contain compiled bytecode files; no action required.
+
+Project contract (minimal)
+- Inputs: CSVs of aggregated flight telemetry + weather with a binary `event_flag` column for supervised training; OpenSky and METAR APIs for live scoring.
+- Outputs: Trained model (`model_xgb.json` or pickled model), `preprocessor.pkl`, `feature_meta.json`, and evaluation HTML plots; live scoring produces `risk` probabilities and persisted CSV snapshots used by the dashboard.
+- Error modes: API fetches may fail (handled by exceptions and fallbacks to cached or synthetic data). Pickle/model compatibility depends on Python/scikit-learn/xgboost versions.
+
+Edge cases & notes
+- Imbalanced target (~2% positive): repository uses class-weighting, `scale_pos_weight` for XGBoost and optional SMOTE.
+- Probability calibration is enabled by default for better probability estimates (isotonic for XGBoost, sigmoid fallback for LR).
+- The dashboard is currently polling (10s interval) and uses several fallbacks; production real-time streaming would require architectural changes (Kafka/streaming ingestion).
+
+How I verified
+- I read the project's README, pipeline md, config, scripts, dashboard, main src modules (data, features, models, utils), and sampled artifact CSVs to confirm column schemas and example rows.
+
+Next steps (optional suggestions)
+- Add a concise `CONTRIBUTING.md` describing how to run training and dashboard locally.
+- Add a small unit test suite for `features/engineer.py` (build_preprocessor and add_derived_features) and for `models/score.py` scoring behavior with a dummy model.
+- Convert `scripts/run_dashboard.py` to accept an `--artifacts_dir` override and pass it into `create_app` for deployment flexibility.
+
+---
+End of file-by-file explanation.

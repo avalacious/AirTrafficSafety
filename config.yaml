@@ -1,0 +1,40 @@
+paths:
+  artifacts_dir: artifacts
+  synthetic_data_dir: artifacts/synthetic
+  model_file: artifacts/model_xgb.json
+  preproc_file: artifacts/preprocessor.pkl
+  feature_meta_file: artifacts/feature_meta.json
+
+training:
+  target: event_flag
+  test_size: 0.2
+  random_state: 42
+  model: xgb  # options: xgb, lr, poisson
+  calibrate: true  # probability calibration: isotonic (xgb) / sigmoid fallback
+  xgb:
+    n_estimators: 400
+    max_depth: 5
+    learning_rate: 0.05
+    subsample: 0.9
+    colsample_bytree: 0.9
+    reg_lambda: 1.0
+    scale_pos_weight: auto  # auto calculates as neg_pos_ratio
+  lr:
+    C: 1.0
+    penalty: l2
+  poisson:
+    alpha: 0.0001
+
+thresholds:
+  risk_high: 0.5
+  risk_medium: 0.2
+
+realtime:
+  use_opensky: true
+  # Bounding box for region focus (min_lat, max_lat, min_lon, max_lon). Use null to fetch globally (limited).
+  bbox: null
+  username_env: OPENSKY_USER
+  password_env: OPENSKY_PASS
+  metar_station: null  # e.g., KJFK to enrich weather features
+
+
